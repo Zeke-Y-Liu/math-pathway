@@ -329,6 +329,7 @@
       c.strokeStyle = o.color || COLORS.orange;
       c.fillStyle = o.color || COLORS.orange;
       c.lineWidth = o.width || 2;
+      c.setLineDash(o.dash || []);
       const p1 = [this.px(x1), this.py(y1)], p2 = [this.px(x2), this.py(y2)];
       const ang = Math.atan2(p2[1] - p1[1], p2[0] - p1[0]);
       const head = o.head || 8;
@@ -342,6 +343,7 @@
       c.lineTo(p2[0] - head * Math.cos(ang + 0.42), p2[1] - head * Math.sin(ang + 0.42));
       c.closePath();
       c.fill();
+      c.setLineDash([]);
     },
     text(x, y, str, opts) {
       const o = opts || {};

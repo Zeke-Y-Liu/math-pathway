@@ -66,6 +66,28 @@ JS_EX_TYPES = """
 }
 """
 
+JS_PHYS_CHAPTERS = """
+() => {
+  const out = [];
+  (window.PHYSICS_DIVISIONS || []).forEach(d => d.chapters.forEach(c => out.push({
+    route: d.id + '/' + c.id,
+    title: c.title,
+    viz: (c.sections || []).filter(s => s.type === 'viz').length,
+    ex: (c.exercises || []).length,
+  })));
+  return out;
+}
+"""
+
+JS_PHYS_FIRST_CHOICE = """
+() => {
+  for (const d of window.PHYSICS_DIVISIONS || []) for (const c of d.chapters)
+    for (const ex of (c.exercises || [])) if (ex.type === 'choice')
+      return { route: d.id + '/' + c.id, id: ex.id, answer: ex.answer };
+  return null;
+}
+"""
+
 JS_FIRST_EX = """
 () => {
   for (const d of window.COURSE_DIVISIONS) for (const c of d.chapters) {
@@ -205,6 +227,17 @@ class Harness:
 
     def open_chapter(self, page, route, title=None):
         page.goto(f"{self.base}/#/ch/{route}", wait_until="domcontentloaded")
+        if title:
+            page.wait_for_function(JS_H1_READY, arg=title)
+        else:
+            page.wait_for_selector(".chapter-hero h1")
+
+    def open_physics_home(self, page):
+        page.goto(self.base + "/#/phy", wait_until="domcontentloaded")
+        page.wait_for_function(JS_HOME_READY)
+
+    def open_physics_chapter(self, page, route, title=None):
+        page.goto(f"{self.base}/#/phy/ch/{route}", wait_until="domcontentloaded")
         if title:
             page.wait_for_function(JS_H1_READY, arg=title)
         else:
@@ -553,6 +586,90 @@ def t_sweep_mobile(h):
             check_chapter_core(page, meta, mobile=True)
         except Exception as e:
             raise AssertionError(f"[{meta['route']}] {e}") from None
+        h.discard(page)
+
+
+# ---- 物理 pathway ----
+
+@test("desktop/physics-home", smoke=True)
+def t_physics_home(h):
+    page, _ = h.page("desktop")
+    h.open_physics_home(page)
+    h1 = page.locator(".hero h1").inner_text()
+    assert "运动" in h1 and "量子" in h1, f"物理首页主标题异常: {h1!r}"
+    assert page.locator(".hero-stats .stat").count() == 4, "物理首页统计卡数量异常"
+    assert page.locator(".stage-card").count() == 4, "物理路线图卡片应为 4 部"
+    assert page.locator(".pathway-tab.on").inner_text().strip().endswith("物理"), "侧栏未标记物理 pathway"
+    metas = page.evaluate(JS_PHYS_CHAPTERS)
+    assert len(metas) == 12, f"物理章节数量异常: {len(metas)}"
+    assert page.locator(".side-nav .ch-link").count() == len(metas), "物理侧栏章节链接数量不一致"
+
+
+@test("desktop/physics-chapter", smoke=True)
+def t_physics_chapter_desktop(h):
+    page, _ = h.page("desktop")
+    h.open_physics_home(page)
+    metas = page.evaluate(JS_PHYS_CHAPTERS)
+    meta = metas[0]
+    h.open_physics_chapter(page, meta["route"], meta["title"])
+    check_chapter_core(page, meta, mobile=False)
+
+
+@test("desktop/physics-exercise")
+def t_physics_exercise_desktop(h):
+    page, _ = h.page("desktop")
+    h.open_physics_home(page)
+    info = page.evaluate(JS_PHYS_FIRST_CHOICE)
+    assert info, "物理课程缺少选择题"
+    h.open_physics_chapter(page, info["route"])
+    card = page.locator(f'.ex-card[data-exid="{info["id"]}"]')
+    card.locator(f'.ex-opt[data-i="{info["answer"]}"]').click()
+    card.locator(".ex-btn-check").click()
+    assert "correct" in (card.get_attribute("class") or ""), "物理选择题答对后卡片状态异常"
+    stored = page.evaluate("() => localStorage.getItem('mp-progress-phy-v1')")
+    assert stored and info["id"] in stored, "物理进度未写入独立命名空间"
+    assert page.evaluate("() => localStorage.getItem('mp-progress-v1')") is None, "物理答题污染了数学进度"
+
+
+@test("desktop/physics-sweep")
+def t_physics_sweep_desktop(h):
+    page, _ = h.page("desktop")
+    h.open_physics_home(page)
+    metas = page.evaluate(JS_PHYS_CHAPTERS)
+    h.discard(page)
+    for meta in metas:
+        page, _ = h.page("desktop")
+        try:
+            h.open_physics_chapter(page, meta["route"], meta["title"])
+            check_chapter_core(page, meta, mobile=False)
+        except Exception as e:
+            raise AssertionError(f"[phy/{meta['route']}] {e}") from None
+        h.discard(page)
+
+
+@test("mobile/physics-chapter", smoke=True)
+def t_physics_chapter_mobile(h):
+    page, _ = h.page("mobile")
+    h.open_physics_home(page)
+    metas = page.evaluate(JS_PHYS_CHAPTERS)
+    meta = next(m for m in metas if m["route"] == "mechanics/newton")
+    h.open_physics_chapter(page, meta["route"], meta["title"])
+    check_chapter_core(page, meta, mobile=True)
+
+
+@test("mobile/physics-sweep")
+def t_physics_sweep_mobile(h):
+    page, _ = h.page("mobile")
+    h.open_physics_home(page)
+    metas = page.evaluate(JS_PHYS_CHAPTERS)
+    h.discard(page)
+    for meta in metas:
+        page, _ = h.page("mobile")
+        try:
+            h.open_physics_chapter(page, meta["route"], meta["title"])
+            check_chapter_core(page, meta, mobile=True)
+        except Exception as e:
+            raise AssertionError(f"[phy/{meta['route']}] {e}") from None
         h.discard(page)
 
 

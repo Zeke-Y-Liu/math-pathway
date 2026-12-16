@@ -1,58 +1,97 @@
 /* ============================================================
-   App — 路由 / 侧栏 / 首页 / 章节渲染 / 练习引擎 / 进度
+   App — 双 pathway（数学 / 物理）路由 / 侧栏 / 首页 / 章节渲染
+         练习引擎 / 进度 / 错题本
    ============================================================ */
 (function () {
   'use strict';
 
-  const DIVS = window.COURSE_DIVISIONS || [];
   const $ = (s, p) => (p || document).querySelector(s);
   const $$ = (s, p) => Array.from((p || document).querySelectorAll(s));
 
-  /* ---------- 全章列表（扁平，用于上一章/下一章） ---------- */
-  const FLAT = [];
-  DIVS.forEach((d, di) => d.chapters.forEach((c, ci) => {
-    FLAT.push({ div: d, divIdx: di, ch: c, chIdx: ci, no: (di + 1) + '.' + (ci + 1) });
-  }));
-  const CH_MAP = {};
-  FLAT.forEach(f => { CH_MAP[f.div.id + '/' + f.ch.id] = f; });
+  /* ---------- 进度存储（每个 pathway 一个命名空间） ---------- */
+  function createStore(key) {
+    return {
+      key: key,
+      data: null,
+      load() {
+        if (this.data) return this.data;
+        try { this.data = JSON.parse(localStorage.getItem(this.key)) || {}; }
+        catch (e) { this.data = {}; }
+        this.data.answers = this.data.answers || {};
+        this.data.visited = this.data.visited || {};
+        return this.data;
+      },
+      persist() { try { localStorage.setItem(this.key, JSON.stringify(this.data)); } catch (e) {} },
+      // merge 保存：答错置 wrongOnce 标记并永久保留（答对也不清除），供错题本回溯
+      saveAnswer(exId, payload) {
+        const d = this.load();
+        d.answers[exId] = Object.assign(d.answers[exId] || {}, payload);
+        if (payload.correct === false) d.answers[exId].wrongOnce = true;
+        this.persist();
+      },
+      getAnswer(exId) { return this.load().answers[exId] || null; },
+      correctCount() { return Object.values(this.load().answers).filter(a => a && a.correct).length; },
+      markVisited(chKey) { this.load().visited[chKey] = true; this.persist(); },
+      setLast(route) { this.load().last = route; this.persist(); },
+      getLast() { return this.load().last; }
+    };
+  }
 
-  /* ---------- 练习题索引（exId → {ex, f}），供错题本使用 ---------- */
-  const EX_MAP = {};
-  FLAT.forEach(f => (f.ch.exercises || []).forEach(ex => { EX_MAP[ex.id] = { ex: ex, f: f }; }));
+  /* ---------- Pathway 装配 ---------- */
+  function makePathway(cfg) {
+    const flat = [], chMap = {}, exMap = {};
+    cfg.divisions.forEach((d, di) => d.chapters.forEach((c, ci) => {
+      flat.push({ div: d, divIdx: di, ch: c, chIdx: ci, no: (di + 1) + '.' + (ci + 1), pw: null });
+    }));
+    const pw = Object.assign({}, cfg, {
+      flat: flat,
+      chMap: chMap,
+      exMap: exMap,
+      store: createStore(cfg.storageKey)
+    });
+    flat.forEach(f => {
+      f.pw = pw;
+      chMap[f.div.id + '/' + f.ch.id] = f;
+      (f.ch.exercises || []).forEach(ex => { exMap[ex.id] = { ex: ex, f: f }; });
+    });
+    return pw;
+  }
 
-  /* ---------- 进度存储 ---------- */
-  const Store = {
-    key: 'mp-progress-v1',
-    data: null,
-    load() {
-      if (this.data) return this.data;
-      try { this.data = JSON.parse(localStorage.getItem(this.key)) || {}; }
-      catch (e) { this.data = {}; }
-      this.data.answers = this.data.answers || {};
-      this.data.visited = this.data.visited || {};
-      return this.data;
-    },
-    persist() { try { localStorage.setItem(this.key, JSON.stringify(this.data)); } catch (e) {} },
-    // merge 保存：答错置 wrongOnce 标记并永久保留（答对也不清除），供错题本回溯
-    saveAnswer(exId, payload) {
-      const d = this.load();
-      d.answers[exId] = Object.assign(d.answers[exId] || {}, payload);
-      if (payload.correct === false) d.answers[exId].wrongOnce = true;
-      this.persist();
-    },
-    getAnswer(exId) { return this.load().answers[exId] || null; },
-    correctCount() { return Object.values(this.load().answers).filter(a => a && a.correct).length; },
-    markVisited(chKey) { this.load().visited[chKey] = true; this.persist(); },
-    setLast(route) { this.load().last = route; this.persist(); },
-    getLast() { return this.load().last; }
-  };
+  const MATH = makePathway({
+    id: 'math',
+    divisions: window.COURSE_DIVISIONS || [],
+    storageKey: 'mp-progress-v1',
+    siteTitle: '从函数到分析 · 数学进阶之路',
+    brand: '从函数到分析',
+    brandSig: '∫',
+    brandSub: 'HIGHSCHOOL → CALCULUS → ANALYSIS',
+    heroEyebrow: 'Princeton-Inspired Math Pathway'
+  });
 
+  const PHYS = makePathway({
+    id: 'physics',
+    divisions: window.PHYSICS_DIVISIONS || [],
+    storageKey: 'mp-progress-phy-v1',
+    siteTitle: '从运动到量子 · 物理进阶之路',
+    brand: '从运动到量子',
+    brandSig: 'Φ',
+    brandSub: 'MECHANICS → EM → WAVES → QUANTUM',
+    heroEyebrow: 'Princeton-Inspired Physics Pathway'
+  });
+
+  const PATHWAYS = { math: MATH, physics: PHYS };
+  let ACTIVE = MATH;
+
+  /* ---------- 路由助手 ---------- */
   function chapterKey(f) { return f.div.id + '/' + f.ch.id; }
+  function homeHref(pw) { return pw.id === 'math' ? '#/' : '#/phy'; }
+  function chHref(pw, f) { return (pw.id === 'math' ? '#/ch/' : '#/phy/ch/') + chapterKey(f); }
+  function wbHref(pw) { return pw.id === 'math' ? '#/wrongbook' : '#/phy/wrongbook'; }
 
-  function exStats(ch) {
+  function exStats(pw, ch) {
     let total = (ch.exercises || []).length, correct = 0, answered = 0;
     for (const ex of (ch.exercises || [])) {
-      const a = Store.getAnswer(ex.id);
+      const a = pw.store.getAnswer(ex.id);
       if (a) { answered++; if (a.correct) correct++; }
     }
     return { total, answered, correct };
@@ -69,39 +108,48 @@
   }
 
   /* ---------- 侧边栏 ---------- */
-  function buildSidebar() {
+  function buildSidebar(pw) {
+    pw = pw || ACTIVE;
     const sb = $('#sidebar');
     sb.innerHTML = '';
     const brand = document.createElement('div');
     brand.className = 'side-brand';
-    brand.innerHTML = '<a class="brand-mark" href="#/"><span class="sig">∫</span><span>从函数到分析</span></a>' +
-      '<div class="brand-sub">HIGHSCHOOL → CALCULUS → ANALYSIS</div>';
+    brand.innerHTML = '<a class="brand-mark" href="' + homeHref(pw) + '"><span class="sig">' + pw.brandSig +
+      '</span><span>' + pw.brand + '</span></a>' +
+      '<div class="brand-sub">' + pw.brandSub + '</div>';
     sb.appendChild(brand);
+
+    // pathway 切换
+    const tabs = document.createElement('div');
+    tabs.className = 'pathway-tabs';
+    tabs.innerHTML = '<a class="pathway-tab' + (pw.id === 'math' ? ' on' : '') + '" href="#/">∑ 数学</a>' +
+      '<a class="pathway-tab' + (pw.id === 'physics' ? ' on' : '') + '" href="#/phy">Φ 物理</a>';
+    sb.appendChild(tabs);
 
     const nav = document.createElement('nav');
     nav.className = 'side-nav';
-    DIVS.forEach((d, di) => {
+    pw.divisions.forEach((d, di) => {
       const wrap = document.createElement('div');
       wrap.className = 'division';
       wrap.style.setProperty('--div-c', d.color);
       let visited = 0;
-      d.chapters.forEach(c => { if (Store.load().visited[d.id + '/' + c.id]) visited++; });
+      d.chapters.forEach(c => { if (pw.store.load().visited[d.id + '/' + c.id]) visited++; });
       const head = document.createElement('div');
       head.className = 'div-head';
       head.innerHTML = '<span class="div-num">' + d.roman + '</span><span class="div-title">' + d.shortName +
         '</span><span class="div-prog">' + visited + '/' + d.chapters.length + '</span>';
       head.addEventListener('click', () => {
-        const first = FLAT.find(f => f.div.id === d.id);
-        if (first) location.hash = '#/ch/' + chapterKey(first);
+        const first = pw.flat.find(f => f.div.id === d.id);
+        if (first) location.hash = chHref(pw, first);
       });
       wrap.appendChild(head);
       const ul = document.createElement('div');
       ul.className = 'chapters';
       d.chapters.forEach((c, ci) => {
-        const st = exStats(c);
+        const st = exStats(pw, c);
         const a = document.createElement('a');
         a.className = 'ch-link';
-        a.href = '#/ch/' + d.id + '/' + c.id;
+        a.href = chHref(pw, pw.chMap[d.id + '/' + c.id]);
         const dot = st.total > 0 && st.correct === st.total ? ' done' : (st.answered > 0 ? ' partial' : '');
         a.innerHTML = '<span class="ch-no">' + (di + 1) + '.' + (ci + 1) + '</span>' +
           '<span>' + c.title + '</span><span class="ch-dot' + dot + '"></span>';
@@ -114,39 +162,49 @@
     sb.appendChild(nav);
 
     // 工具区：错题本入口（含待攻克数徽标）
-    const wbN = wbEntries().filter(e => e.pending).length;
+    const wbN = wbEntries(pw).filter(e => e.pending).length;
     const tools = document.createElement('div');
     tools.className = 'side-tools';
-    tools.innerHTML = '<a href="#/wrongbook" class="wb-tool-link' + (location.hash === '#/wrongbook' ? ' active' : '') + '">' +
+    tools.innerHTML = '<a href="' + wbHref(pw) + '" class="wb-tool-link' + (location.hash === wbHref(pw) ? ' active' : '') + '">' +
       '<span class="wb-tool-ico">✎</span><span>错题本 · 复习</span>' +
       '<span class="wb-tool-badge' + (wbN ? '' : ' zero') + '">' + wbN + '</span></a>';
     sb.appendChild(tools);
 
     const foot = document.createElement('div');
     foot.className = 'side-foot';
-    foot.innerHTML = '课程体系参考 <a href="https://www.math.princeton.edu/undergraduate/placement/lower-division" target="_blank" rel="noopener">普林斯顿数学系</a> 本科课程序列<br>分析部分基于 <a href="https://blogs.princeton.edu/mathclub/guide/courses/analysis/" target="_blank" rel="noopener">Stein &amp; Shakarchi</a>《普林斯顿分析讲义》';
+    if (pw.id === 'physics') {
+      foot.innerHTML = '课程体系参考 <a href="https://phy.princeton.edu/academics/undergraduate-program" target="_blank" rel="noopener">普林斯顿物理系</a> 本科课程序列<br>另一条路线：<a href="#/">数学 pathway · 从函数到分析 →</a>';
+    } else {
+      foot.innerHTML = '课程体系参考 <a href="https://www.math.princeton.edu/undergraduate/placement/lower-division" target="_blank" rel="noopener">普林斯顿数学系</a> 本科课程序列<br>分析部分基于 <a href="https://blogs.princeton.edu/mathclub/guide/courses/analysis/" target="_blank" rel="noopener">Stein &amp; Shakarchi</a>《普林斯顿分析讲义》<br>另一条路线：<a href="#/phy">物理 pathway · 从运动到量子 →</a>';
+    }
     sb.appendChild(foot);
   }
 
-  function updateSidebarActive() {
-    const route = location.hash.replace('#/ch/', '');
+  function updateSidebarActive(pw) {
+    pw = pw || ACTIVE;
+    const prefix = pw.id === 'math' ? '#/ch/' : '#/phy/ch/';
+    const route = location.hash.indexOf(prefix) === 0 ? location.hash.slice(prefix.length) : '';
     $$('.side-nav .ch-link').forEach(a => {
       a.classList.toggle('active', a.dataset.route === route);
     });
   }
 
   /* ---------- 首页 ---------- */
-  function renderHome() {
+  function renderHome(pw) {
+    pw = pw || MATH;
+    if (pw.id === 'physics') { renderPhysicsHome(pw); return; }
     const main = $('#main');
     document.documentElement.style.setProperty('--div-c', 'var(--accent)');
-    document.title = '从函数到分析 · 数学进阶之路';
+    document.title = MATH.siteTitle;
 
-    let totalCh = FLAT.length, totalEx = 0, totalViz = 0;
-    FLAT.forEach(f => {
+    let totalCh = MATH.flat.length, totalEx = 0, totalViz = 0;
+    MATH.flat.forEach(f => {
       totalEx += (f.ch.exercises || []).length;
       (f.ch.sections || []).forEach(s => { if (s.type === 'viz') totalViz++; });
     });
-    const done = Store.correctCount();
+    const done = MATH.store.correctCount();
+    const last = lastChapter(MATH);
+    const resume = last ? chHref(MATH, last) : chHref(MATH, MATH.flat[0]);
 
     const cont = document.createElement('div');
     cont.className = 'content-col';
@@ -156,9 +214,10 @@
       '<h1>从<span class="hl">函数</span>出发，<br>抵达<span class="hl">分析</span>的彼岸。</h1>' +
       '<p class="hero-sub">一条从高中数学通往微积分、再通往严格数学分析的完整进阶之路。课程结构参考普林斯顿大学数学系本科培养体系（MAT 100 → 103 → 104 → 201 → 215 → Stein 分析四部曲），全程以交互式图像为舟，以练习与讲解为桨。</p>' +
       '<div class="hero-actions">' +
-      '<a class="btn btn-primary" href="#/ch/' + chapterKey(FLAT[Store.getLast() ? (CH_MAP[Store.getLast()] ? FLAT.indexOf(CH_MAP[Store.getLast()]) : 0) : 0]) + '">' + (Store.getLast() && CH_MAP[Store.getLast()] ? '继续学习' : '开始学习') + ' →</a>' +
+      '<a class="btn btn-primary" href="' + resume + '">' + (last ? '继续学习' : '开始学习') + ' →</a>' +
       '<a class="btn btn-ghost" href="#roadmap">查看学习路线</a>' +
-      '<a class="btn btn-ghost" href="#/wrongbook">✎ 错题本' + (wbEntries().filter(e => e.pending).length ? ' <span class="wb-hero-n">' + wbEntries().filter(e => e.pending).length + '</span>' : '') + '</a>' +
+      '<a class="btn btn-ghost" href="#/wrongbook">✎ 错题本' + (wbEntries(MATH).filter(e => e.pending).length ? ' <span class="wb-hero-n">' + wbEntries(MATH).filter(e => e.pending).length + '</span>' : '') + '</a>' +
+      '<a class="btn btn-ghost" href="#/phy">Φ 物理 pathway</a>' +
       '</div>' +
       '<div class="hero-stats">' +
       '<div class="stat"><div class="stat-n">' + totalCh + '</div><div class="stat-l">进阶章节</div></div>' +
@@ -189,15 +248,101 @@
 
     main.innerHTML = '';
     main.appendChild(cont);
+    buildRoadmap(cont, MATH);
+    buildPuMap(cont, [
+      ['MAT 100', '预备微积分', '函数与图像、指数对数三角、数列与不等式', 'foundation'],      ['MAT 103', '微积分 I', '极限与连续、导数及其应用、微积分基本定理', 'calculus'],
+      ['MAT 104', '微积分 II', '积分技巧、级数与泰勒展开、旋转体与弧长', 'calculus'],
+      ['MAT 201', '多变量微积分', '偏导数、梯度、二重积分', 'calculus'],
+      ['MAT 215', '荣誉分析（Rudin 前 8 章）', '实数系、拓扑、序列、连续、一致收敛、黎曼积分', 'analysis'],
+      ['MAT 325/335', 'Stein I/II：傅里叶 · 复分析', '傅里叶级数、全纯函数、柯西定理、留数', 'stein'],
+      ['MAT 425/520', 'Stein III/IV：实分析 · 泛函', '测度论、勒贝格积分、Hilbert 空间、算子', 'stein']
+    ], MATH);
+    MiniTeX.typeset(cont);
+  }
 
-    // 路线图卡片
+  function renderPhysicsHome(pw) {
+    const main = $('#main');
+    document.documentElement.style.setProperty('--div-c', 'var(--accent)');
+    document.title = pw.siteTitle;
+
+    let totalCh = pw.flat.length, totalEx = 0, totalViz = 0;
+    pw.flat.forEach(f => {
+      totalEx += (f.ch.exercises || []).length;
+      (f.ch.sections || []).forEach(s => { if (s.type === 'viz') totalViz++; });
+    });
+    const done = pw.store.correctCount();
+    const last = lastChapter(pw);
+    const resume = last ? chHref(pw, last) : chHref(pw, pw.flat[0]);
+
+    const cont = document.createElement('div');
+    cont.className = 'content-col';
+    cont.innerHTML =
+      '<div class="hero">' +
+      '<div class="hero-eyebrow">' + pw.heroEyebrow + '</div>' +
+      '<h1>从<span class="hl">运动</span>出发，<br>抵达<span class="hl">量子</span>的世界。</h1>' +
+      '<p class="hero-sub">一条从力学、电磁学到振动与热、再到相对论与量子力学的完整进阶之路。课程结构参考普林斯顿大学物理系本科培养体系（PHY 103 → 104 → 203/205 → 208 → 305），每个概念都配一个可以亲手拖动的 Canvas 实验室。</p>' +
+      '<div class="hero-actions">' +
+      '<a class="btn btn-primary" href="' + resume + '">' + (last ? '继续学习' : '开始学习') + ' →</a>' +
+      '<a class="btn btn-ghost" href="#phy-roadmap">查看学习路线</a>' +
+      '<a class="btn btn-ghost" href="#/phy/wrongbook">✎ 错题本' + (wbEntries(PHYS).filter(e => e.pending).length ? ' <span class="wb-hero-n">' + wbEntries(PHYS).filter(e => e.pending).length + '</span>' : '') + '</a>' +
+      '<a class="btn btn-ghost" href="#/">∑ 数学 pathway</a>' +
+      '</div>' +
+      '<div class="hero-stats">' +
+      '<div class="stat"><div class="stat-n">' + totalCh + '</div><div class="stat-l">进阶章节</div></div>' +
+      '<div class="stat"><div class="stat-n">' + totalViz + '</div><div class="stat-l">物理实验室</div></div>' +
+      '<div class="stat"><div class="stat-n">' + totalEx + '</div><div class="stat-l">配套练习</div></div>' +
+      '<div class="stat"><div class="stat-n"><em>' + done + '</em>/' + totalEx + '</div><div class="stat-l">已完成</div></div>' +
+      '</div></div>' +
+
+      '<div class="roadmap-sec" id="phy-roadmap"><div class="sec-eyebrow">Roadmap</div>' +
+      '<h2 class="sec-title">四部 · 十二章 · 一条物理主线</h2>' +
+      '<p class="sec-desc">力学建立运动与守恒的语言；电磁学引入场；振动与热学把个体推广到多体；近代物理则在极限处重建时空与测量。</p>' +
+      '<div class="roadmap"></div></div>' +
+
+      '<div class="roadmap-sec"><div class="sec-eyebrow">Curriculum Map</div>' +
+      '<h2 class="sec-title">与普林斯顿物理课程的对位</h2>' +
+      '<p class="sec-desc">普林斯顿物理系的本科路径：103/104 建立力学与电磁学基础，203/205 用数学方法处理经典力学与波动，208 起进入量子世界，301/305 深入热物理与量子理论。</p>' +
+      '<div class="pu-map"></div></div>' +
+
+      '<div class="home-note"><b>如何使用本站：</b>每章先读「概念」建立物理图像 → 进入「实验室」拖动参数看数值与图形如何同步变化 → 做「练习」并展开「讲解」核对每一步 → 记住章末要点。数学 pathway 与物理 pathway 的进度分别记录、互不干扰。</div>' +
+
+      '<div class="home-footer"><b>参考资料：</b><br>' +
+      '· Princeton Physics — <a href="https://phy.princeton.edu/academics/undergraduate-program" target="_blank" rel="noopener">Undergraduate Program</a> / <a href="https://phy.princeton.edu/academics/undergraduate-program/courses" target="_blank" rel="noopener">Course Listings (PHY 103/104/203/205/208…)</a><br>' +
+      '· David Halliday, Robert Resnick &amp; Jearl Walker, <i>Fundamentals of Physics</i><br>' +
+      '· Richard Feynman, <i>The Feynman Lectures on Physics</i><br>' +
+      '· David J. Griffiths, <i>Introduction to Electrodynamics</i> / <i>Introduction to Quantum Mechanics</i><br>' +
+      '本站为教学演示项目，内容为基于上述体系的原创编写。</div>';
+
+    main.innerHTML = '';
+    main.appendChild(cont);
+    buildRoadmap(cont, PHYS);
+    buildPuMap(cont, [
+      ['PHY 103', '力学', '运动学、牛顿定律、能量与动量守恒', 'mechanics'],
+      ['PHY 104', '电磁学', '静电与场、电路、磁场与电磁感应', 'em'],
+      ['PHY 203/205', '经典力学与波动', '简谐振动、波与叠加、驻波', 'waves'],
+      ['PHY 301', '热物理', '理想气体、热力学定律、熵', 'waves'],
+      ['PHY 208', '量子力学导论', '相对论、光子与光电效应、能级', 'modern'],
+      ['PHY 305', '量子理论', '波函数、势阱、不确定性原理', 'modern']
+    ], PHYS);
+    MiniTeX.typeset(cont);
+  }
+
+  function lastChapter(pw) {
+    const last = pw.store.getLast();
+    if (!last) return null;
+    const key = String(last).replace(/^(math|physics)\//, '');
+    return pw.chMap[key] || null;
+  }
+
+  function buildRoadmap(cont, pw) {
     const rm = $('.roadmap', cont);
-    DIVS.forEach((d, i) => {
+    pw.divisions.forEach(d => {
       const exN = d.chapters.reduce((s, c) => s + (c.exercises || []).length, 0);
+      const first = pw.flat.find(f => f.div.id === d.id);
       const card = document.createElement('a');
       card.className = 'stage-card';
       card.style.setProperty('--div-c', d.color);
-      card.href = '#/ch/' + d.id + '/' + d.chapters[0].id;
+      card.href = chHref(pw, first);
       card.innerHTML = '<div class="stage-roman">第 ' + d.roman + ' 部</div>' +
         '<div class="stage-name">' + d.title.replace(' · ', '<br>') + '</div>' +
         '<div class="stage-pu">' + d.princeton + '</div>' +
@@ -206,32 +351,24 @@
         '<div class="stage-meta"><span>' + d.chapters.length + ' 章</span><span>' + exN + ' 练习</span></div>';
       rm.appendChild(card);
     });
+  }
 
-    // 普林斯顿对位表
-    const puRows = [
-      ['MAT 100', '预备微积分', '函数与图像、指数对数三角、数列与不等式', 'foundation'],
-      ['MAT 103', '微积分 I', '极限与连续、导数及其应用、微积分基本定理', 'calculus'],
-      ['MAT 104', '微积分 II', '积分技巧、级数与泰勒展开、旋转体与弧长', 'calculus'],
-      ['MAT 201', '多变量微积分', '偏导数、梯度、二重积分', 'calculus'],
-      ['MAT 215', '荣誉分析（Rudin 前 8 章）', '实数系、拓扑、序列、连续、一致收敛、黎曼积分', 'analysis'],
-      ['MAT 325/335', 'Stein I/II：傅里叶 · 复分析', '傅里叶级数、全纯函数、柯西定理、留数', 'stein'],
-      ['MAT 425/520', 'Stein III/IV：实分析 · 泛函', '测度论、勒贝格积分、Hilbert 空间、算子', 'stein']
-    ];
+  function buildPuMap(cont, rows, pw) {
+    pw = pw || ACTIVE || MATH;
     const puMap = $('.pu-map', cont);
-    puRows.forEach(r => {
-      const div = DIVS.find(d => d.id === r[3]);
+    rows.forEach(r => {
+      const div = pw.divisions.find(d => d.id === r[3]);
       const row = document.createElement('div');
       row.className = 'pu-map-row';
       if (div) row.style.setProperty('--div-c', div.color);
       row.innerHTML = '<div class="pu-code">' + r[0] + '</div><div class="pu-name">' + r[1] + '</div><div class="pu-topics">' + r[2] + '</div>';
       puMap.appendChild(row);
     });
-
-    MiniTeX.typeset(cont);
   }
 
   /* ---------- 练习引擎 ---------- */
   function renderExercise(ex, f, onChange) {
+    const store = f.pw.store;
     const card = document.createElement('div');
     card.className = 'ex-card';
     card.dataset.exid = ex.id;
@@ -256,7 +393,7 @@
     card.innerHTML = html;
 
     // 状态恢复
-    const saved = Store.getAnswer(ex.id);
+    const saved = store.getAnswer(ex.id);
     const fb = $('.ex-feedback', card);
     const soluBtn = $('.ex-btn-solu', card);
     const solu = $('.ex-solution', card);
@@ -291,10 +428,10 @@
       $('.ex-btn-check', card).addEventListener('click', () => {
         if (picked < 0) { toast('请先选择一个选项'); return; }
         const ok = picked === ex.answer;
-        Store.saveAnswer(ex.id, { picked, correct: ok });
+        store.saveAnswer(ex.id, { picked, correct: ok });
         if (onChange) onChange(ok);
         applyFeedback(ok, ok ? '回答正确！' : '不正确——正确答案是 <b>' + 'ABCD'[ex.answer] + '</b>。展开讲解看看差在哪一步。');
-        if (ok) { buildSidebar(); updateSidebarActive(); toast('✓ 已答对 ' + Store.correctCount() + ' 题'); }
+        if (ok) { buildSidebar(f.pw); updateSidebarActive(f.pw); toast('✓ 已答对 ' + store.correctCount() + ' 题'); }
       });
     } else {
       const input = $('input', card);
@@ -310,22 +447,22 @@
         if (isNaN(v)) { toast('请输入数值'); return; }
         const tol = ex.tolerance != null ? ex.tolerance : 0.001;
         const ok = Math.abs(v - ex.answer) <= tol;
-        Store.saveAnswer(ex.id, { value: v, correct: ok });
+        store.saveAnswer(ex.id, { value: v, correct: ok });
         if (onChange) onChange(ok);
         applyFeedback(ok, ok ? '回答正确！' : '数值不对——正确值约为 <b>' + ex.answer + '</b>。展开讲解看看差在哪一步。');
-        if (ok) { buildSidebar(); updateSidebarActive(); toast('✓ 已答对 ' + Store.correctCount() + ' 题'); }
+        if (ok) { buildSidebar(f.pw); updateSidebarActive(f.pw); toast('✓ 已答对 ' + store.correctCount() + ' 题'); }
       });
     }
     return card;
   }
 
   /* ---------- 错题本 ---------- */
-  let wbFilter = 'all'; // all | pending | conquered
+  let wbFilter = { math: 'all', physics: 'all' }; // all | pending | conquered
 
-  function wbEntries() {
-    const ans = Store.load().answers, list = [];
+  function wbEntries(pw) {
+    const ans = pw.store.load().answers, list = [];
     Object.keys(ans).forEach(id => {
-      const a = ans[id], hit = EX_MAP[id];
+      const a = ans[id], hit = pw.exMap[id];
       if (!hit || !a) return;
       const wrongOnce = a.wrongOnce === true;
       const pending = a.correct !== true; // 当前仍未答对（含旧数据无标记的直接错答）
@@ -336,30 +473,36 @@
     return list;
   }
 
-  function renderWrongbook() {
+  function renderWrongbook(pw) {
+    pw = pw || MATH;
     const main = $('#main');
     document.documentElement.style.setProperty('--div-c', 'var(--accent)');
-    document.title = '错题本 · 从函数到分析';
-    const list = wbEntries();
+    document.title = '错题本 · ' + pw.brand;
+    const filter = wbFilter[pw.id];
+    const list = wbEntries(pw);
     const pendingN = list.filter(e => e.pending).length;
     const conqueredN = list.length - pendingN;
+    const isPhy = pw.id === 'physics';
 
     const cont = document.createElement('div');
     cont.className = 'content-col wb-page';
     cont.innerHTML =
-      '<div class="chapter-hero"><div class="crumbs"><a href="#/">首页</a><span class="sep">/</span><span>错题本</span></div>' +
+      '<div class="chapter-hero"><div class="crumbs"><a href="' + homeHref(pw) + '">首页</a><span class="sep">/</span><span>错题本</span></div>' +
       '<div class="pu-badge">◈ Review · 复习</div>' +
       '<h1><span class="ch-index">✎</span>错题本</h1>' +
-      '<p class="ch-intro">所有曾经答错的练习都收录在此。在这里重做，直到每道题都能独立做对——「待攻克」变成「已攻克」，就是复习的全部意义。</p>' +
+      '<p class="ch-intro">' + (isPhy
+        ? '物理 pathway 中所有曾经答错的练习都收录在此。重做时留意单位与数量级——物理题的一半错误来自单位换算。'
+        : '所有曾经答错的练习都收录在此。在这里重做，直到每道题都能独立做对——「待攻克」变成「已攻克」，就是复习的全部意义。') +
+      '</p>' +
       '<div class="ch-watermark">✎</div></div>' +
 
       '<div class="wb-stats">' +
       '<div class="wb-stat bad"><div class="wb-stat-n" id="wb-pending-n">' + pendingN + '</div><div class="wb-stat-l">待攻克</div></div>' +
       '<div class="wb-stat ok"><div class="wb-stat-n" id="wb-conquered-n">' + conqueredN + '</div><div class="wb-stat-l">已攻克</div></div>' +
       '<div class="wb-tabs">' +
-      '<button class="wb-tab' + (wbFilter === 'all' ? ' on' : '') + '" data-f="all">全部 ' + list.length + '</button>' +
-      '<button class="wb-tab' + (wbFilter === 'pending' ? ' on' : '') + '" data-f="pending">待攻克 ' + pendingN + '</button>' +
-      '<button class="wb-tab' + (wbFilter === 'conquered' ? ' on' : '') + '" data-f="conquered">已攻克 ' + conqueredN + '</button>' +
+      '<button class="wb-tab' + (filter === 'all' ? ' on' : '') + '" data-f="all">全部 ' + list.length + '</button>' +
+      '<button class="wb-tab' + (filter === 'pending' ? ' on' : '') + '" data-f="pending">待攻克 ' + pendingN + '</button>' +
+      '<button class="wb-tab' + (filter === 'conquered' ? ' on' : '') + '" data-f="conquered">已攻克 ' + conqueredN + '</button>' +
       '</div></div>';
 
     const body = document.createElement('div');
@@ -367,9 +510,9 @@
     if (!list.length) {
       body.innerHTML = '<div class="wb-empty"><div class="wb-empty-icon">✓</div>' +
         '<div class="wb-empty-title">还没有错题记录</div>' +
-        '<div class="wb-empty-sub">做错的练习会自动收进错题本。现在就去「<a href="#/">学习路线</a>」里开始练习吧。</div></div>';
+        '<div class="wb-empty-sub">做错的练习会自动收进错题本。现在就去「<a href="' + homeHref(pw) + '">' + (isPhy ? '物理学习路线' : '学习路线') + '</a>」里开始练习吧。</div></div>';
     } else {
-      const shown = list.filter(e => wbFilter === 'all' || (wbFilter === 'pending') === e.pending);
+      const shown = list.filter(e => filter === 'all' || (filter === 'pending') === e.pending);
       if (!shown.length) {
         body.innerHTML = '<div class="wb-empty"><div class="wb-empty-icon">✓</div><div class="wb-empty-title">该分类下暂无题目</div></div>';
       }
@@ -390,15 +533,15 @@
         item.className = 'wb-item';
         item.dataset.exid = e.ex.id;
         item.innerHTML = '<div class="wb-meta">' +
-          '<a class="wb-src" href="#/ch/' + chapterKey(e.f) + '">' + e.f.no + ' ' + e.f.ch.title + ' ↗</a>' +
+          '<a class="wb-src" href="' + chHref(pw, e.f) + '">' + e.f.no + ' ' + e.f.ch.title + ' ↗</a>' +
           '<span class="wb-badge' + (e.pending ? ' pending' : ' ok') + '">' + (e.pending ? '✗ 待攻克' : '✓ 已攻克') + '</span>' +
           '</div>';
         const onAns = function (ok) {
           if (!ok) return;
           const b = item.querySelector('.wb-badge');
           if (b) { b.className = 'wb-badge ok'; b.textContent = '✓ 已攻克'; }
-          const left = wbEntries().filter(x => x.pending).length;
-          const tot = wbEntries().length;
+          const left = wbEntries(pw).filter(x => x.pending).length;
+          const tot = wbEntries(pw).length;
           const pn = document.getElementById('wb-pending-n'), cn = document.getElementById('wb-conquered-n');
           if (pn) pn.textContent = left;
           if (cn) cn.textContent = tot - left;
@@ -414,8 +557,8 @@
     MiniTeX.typeset(cont);
 
     $$('.wb-tab', cont).forEach(btn => btn.addEventListener('click', () => {
-      wbFilter = btn.dataset.f;
-      renderWrongbook();
+      wbFilter[pw.id] = btn.dataset.f;
+      renderWrongbook(pw);
     }));
     window.scrollTo({ top: 0 });
   }
@@ -424,11 +567,12 @@
   const BLOCK_LABEL = { text: '导读', definition: '定义', theorem: '定理', example: '例题', note: '注记', proof: '证明' };
 
   function renderChapter(f) {
+    const pw = f.pw;
     const main = $('#main');
     document.documentElement.style.setProperty('--div-c', f.div.color);
-    document.title = f.ch.title + ' · 从函数到分析';
-    Store.markVisited(chapterKey(f));
-    Store.setLast(chapterKey(f));
+    document.title = f.ch.title + ' · ' + pw.brand;
+    pw.store.markVisited(chapterKey(f));
+    pw.store.setLast(pw.id + '/' + chapterKey(f));
 
     const cont = document.createElement('div');
     cont.className = 'content-col';
@@ -436,7 +580,7 @@
     const hero = document.createElement('div');
     hero.className = 'chapter-hero';
     hero.innerHTML =
-      '<div class="crumbs"><a href="#/">首页</a><span class="sep">/</span><span>' + f.div.title + '</span><span class="sep">/</span><span>' + f.ch.title + '</span></div>' +
+      '<div class="crumbs"><a href="' + homeHref(pw) + '">首页</a><span class="sep">/</span><span>' + f.div.title + '</span><span class="sep">/</span><span>' + f.ch.title + '</span></div>' +
       '<div class="pu-badge">◈ ' + (f.ch.princeton || f.div.princeton) + '</div>' +
       '<h1><span class="ch-index">' + f.no + '</span>' + f.ch.title + '</h1>' +
       '<p class="ch-intro">' + f.ch.intro + '</p>' +
@@ -452,7 +596,7 @@
       } else if (sec.type === 'exercises') {
         const head = document.createElement('div');
         head.className = 'ex-sec-head';
-        const st = exStats(f.ch);
+        const st = exStats(pw, f.ch);
         head.innerHTML = '<h2>练习 · 学以致用</h2><span class="ex-progress-text">' + st.correct + ' / ' + st.total + ' 已答对</span>';
         cont.appendChild(head);
         const wrap = document.createElement('div');
@@ -479,16 +623,16 @@
     }
 
     // 上一章 / 下一章
-    const idx = FLAT.indexOf(f);
+    const idx = pw.flat.indexOf(f);
     const nav = document.createElement('div');
     nav.className = 'ch-nav';
     if (idx > 0) {
-      const p = FLAT[idx - 1];
-      nav.innerHTML += '<a href="#/ch/' + chapterKey(p) + '"><span class="nav-dir">← 上一章</span><span class="nav-title">' + p.no + ' ' + p.ch.title + '</span></a>';
+      const p = pw.flat[idx - 1];
+      nav.innerHTML += '<a href="' + chHref(pw, p) + '"><span class="nav-dir">← 上一章</span><span class="nav-title">' + p.no + ' ' + p.ch.title + '</span></a>';
     }
-    if (idx < FLAT.length - 1) {
-      const n = FLAT[idx + 1];
-      nav.innerHTML += '<a class="next" href="#/ch/' + chapterKey(n) + '"><span class="nav-dir">下一章 →</span><span class="nav-title">' + n.no + ' ' + n.ch.title + '</span></a>';
+    if (idx < pw.flat.length - 1) {
+      const n = pw.flat[idx + 1];
+      nav.innerHTML += '<a class="next" href="' + chHref(pw, n) + '"><span class="nav-dir">下一章 →</span><span class="nav-title">' + n.no + ' ' + n.ch.title + '</span></a>';
     }
     cont.appendChild(nav);
 
@@ -510,18 +654,34 @@
 
   /* ---------- 路由 ---------- */
   function route() {
-    VIZ.teardown();
     const hash = location.hash || '#/';
-    const m = hash.match(/^#\/ch\/([\w-]+)\/([\w-]+)$/);
-    if (m && CH_MAP[m[1] + '/' + m[2]]) {
-      renderChapter(CH_MAP[m[1] + '/' + m[2]]);
-    } else if (hash === '#/wrongbook') {
-      renderWrongbook();
-    } else {
-      renderHome();
+    // 页内锚点（如 #roadmap、#phy-roadmap）：只滚动，不重新渲染
+    if (hash.length > 1 && hash.charAt(1) !== '/' && document.querySelector('#main .content-col')) {
+      const anchor = document.getElementById(hash.slice(1));
+      if (anchor) { anchor.scrollIntoView({ behavior: 'smooth' }); return; }
     }
-    buildSidebar();
-    updateSidebarActive();
+    VIZ.teardown();
+    let pw = MATH, f = null, page = 'home', m;
+
+    if ((m = hash.match(/^#\/phy\/ch\/([\w-]+)\/([\w-]+)$/)) && PHYS.chMap[m[1] + '/' + m[2]]) {
+      pw = PHYS; f = PHYS.chMap[m[1] + '/' + m[2]]; page = 'chapter';
+    } else if (hash === '#/phy/wrongbook') {
+      pw = PHYS; page = 'wrongbook';
+    } else if (hash === '#/phy' || hash === '#/phy/') {
+      pw = PHYS; page = 'home';
+    } else if ((m = hash.match(/^#\/ch\/([\w-]+)\/([\w-]+)$/)) && MATH.chMap[m[1] + '/' + m[2]]) {
+      pw = MATH; f = MATH.chMap[m[1] + '/' + m[2]]; page = 'chapter';
+    } else if (hash === '#/wrongbook') {
+      pw = MATH; page = 'wrongbook';
+    }
+
+    ACTIVE = pw;
+    if (page === 'chapter') renderChapter(f);
+    else if (page === 'wrongbook') renderWrongbook(pw);
+    else renderHome(pw);
+
+    buildSidebar(pw);
+    updateSidebarActive(pw);
     setSidebar(false);
   }
 
@@ -542,6 +702,6 @@
   sideBackdrop.addEventListener('click', () => setSidebar(false));
 
   // 初始化
-  buildSidebar();
+  buildSidebar(MATH);
   route();
 })();
