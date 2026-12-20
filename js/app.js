@@ -37,7 +37,7 @@
   }
 
   /* ---------- Pathway 注册表 ----------
-     数学路径内建；其余路径由独立内容文件向 window.PATHWAYS 注册。
+     数学与物理路径内建；其余路径由独立内容文件向 window.PATHWAYS 注册。
      每个 pathway 自带 divisions、独立进度键、主题色与首页文案。 */
   const PATHWAYS = [];
 
@@ -92,6 +92,58 @@
   });
   PATHWAYS.push(mathPathway);
 
+  // 物理 pathway：内容由 content-phys-1~4.js 提供，沿用独立进度键 mp-progress-phy-v1
+  if ((window.PHYSICS_DIVISIONS || []).length && !PATHWAYS.some(x => x.id === 'physics')) {
+    PATHWAYS.push(normalizePathway({
+      id: 'physics',
+      route: 'phy',
+      aliases: ['physics'],
+      name: '物理',
+      brand: '从运动到量子',
+      brandSub: 'MECHANICS → EM → WAVES → QUANTUM',
+      crumb: '物理首页',
+      sig: 'Φ',
+      accent: '#2F6F8F',
+      accentDeep: '#1F556E',
+      accentWash: '#E7F0F5',
+      storageKey: 'mp-progress-phy-v1',
+      divisions: window.PHYSICS_DIVISIONS || [],
+      footer: '课程体系参考 <a href="https://phy.princeton.edu/academics/undergraduate-program" target="_blank" rel="noopener">普林斯顿物理系</a> 本科课程序列<br>教材参考 Halliday / Resnick / Walker、Feynman 与 Griffiths',
+      home: {
+        docTitle: '从运动到量子 · 物理进阶之路',
+        eyebrow: 'Princeton-Inspired Physics Pathway',
+        title: '从<span class="hl">运动</span>出发，<br>抵达<span class="hl">量子</span>的世界。',
+        sub: '一条从力学、电磁学到振动与热、再到相对论与量子力学的完整进阶之路。课程结构参考普林斯顿大学物理系本科培养体系（PHY 103 → 104 → 203/205 → 208 → 305），每个概念都配一个可以亲手拖动的 Canvas 实验室。',
+        statLabels: ['进阶章节', '物理实验室', '配套练习', '已完成'],
+        roadmap: {
+          eyebrow: 'Roadmap',
+          title: '四部 · 十二章 · 一条物理主线',
+          desc: '力学建立运动与守恒的语言；电磁学引入场；振动与热学把个体推广到多体；近代物理则在极限处重建时空与测量。'
+        },
+        map: {
+          eyebrow: 'Curriculum Map',
+          title: '与普林斯顿物理课程的对位',
+          desc: '普林斯顿物理系的本科路径：103/104 建立力学与电磁学基础，203/205 用数学方法处理经典力学与波动，208 起进入量子世界，301/305 深入热物理与量子理论。',
+          rows: [
+            ['PHY 103', '力学', '运动学、牛顿定律、能量与动量守恒', 'mechanics'],
+            ['PHY 104', '电磁学', '静电与场、电路、磁场与电磁感应', 'em'],
+            ['PHY 203/205', '经典力学与波动', '简谐振动、波与叠加、驻波', 'waves'],
+            ['PHY 301', '热物理', '理想气体、热力学定律、熵', 'waves'],
+            ['PHY 208', '量子力学导论', '相对论、光子与光电效应、能级', 'modern'],
+            ['PHY 305', '量子理论', '波函数、势阱、不确定性原理', 'modern']
+          ]
+        },
+        note: '<b>如何使用本站：</b>每章先读「概念」建立物理图像 → 进入「实验室」拖动参数看数值与图形如何同步变化 → 做「练习」并展开「讲解」核对每一步 → 记住章末要点。数学、物理与 Lean 三条 pathway 的进度分别记录、互不干扰。',
+        footer: '<b>参考资料：</b><br>' +
+          '· Princeton Physics — <a href="https://phy.princeton.edu/academics/undergraduate-program" target="_blank" rel="noopener">Undergraduate Program</a> / <a href="https://phy.princeton.edu/academics/undergraduate-program/courses" target="_blank" rel="noopener">Course Listings (PHY 103/104/203/205/208…)</a><br>' +
+          '· David Halliday, Robert Resnick &amp; Jearl Walker, <i>Fundamentals of Physics</i><br>' +
+          '· Richard Feynman, <i>The Feynman Lectures on Physics</i><br>' +
+          '· David J. Griffiths, <i>Introduction to Electrodynamics</i> / <i>Introduction to Quantum Mechanics</i><br>' +
+          '本站为教学演示项目，内容为基于上述体系的原创编写。'
+      }
+    }));
+  }
+
   (window.PATHWAYS || []).forEach(raw => {
     if (!raw || !raw.id || PATHWAYS.some(x => x.id === raw.id)) return;
     PATHWAYS.push(normalizePathway(raw));
@@ -114,8 +166,9 @@
   let currentChapterKey = '';
 
   /* ---------- 路由工具 ---------- */
-  function pHome(p) { return '#/' + (p.id === defaultPathway.id ? '' : p.id); }
-  function pRoute(p, suffix) { return '#/' + (p.id === defaultPathway.id ? '' : p.id + '/') + suffix; }
+  function pathwaySegment(p) { return p.route || p.id; }
+  function pHome(p) { return '#/' + (p.id === defaultPathway.id ? '' : pathwaySegment(p)); }
+  function pRoute(p, suffix) { return '#/' + (p.id === defaultPathway.id ? '' : pathwaySegment(p) + '/') + suffix; }
   function pHashChapter(f) { return pRoute(f.p, 'ch/' + f.div.id + '/' + f.ch.id); }
 
   function applyTheme(p) {
@@ -707,7 +760,9 @@
     const raw = (hash || '#/').replace(/^#\/?/, '');
     const parts = raw.split('/').filter(Boolean);
     let p = defaultPathway, rest = parts;
-    const found = PATHWAYS.find(x => x.id === parts[0]);
+    const seg = parts[0];
+    const found = PATHWAYS.find(x => x.id === seg || pathwaySegment(x) === seg ||
+      (x.aliases || []).indexOf(seg) >= 0);
     if (found) {
       p = found;
       rest = parts.slice(1);

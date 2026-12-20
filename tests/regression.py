@@ -68,6 +68,28 @@ JS_LEAN_CHAPTERS = """
 }
 """
 
+JS_PHYS_CHAPTERS = """
+() => {
+  const out = [];
+  (window.PHYSICS_DIVISIONS || []).forEach(d => d.chapters.forEach(c => out.push({
+    route: d.id + '/' + c.id,
+    title: c.title,
+    viz: (c.sections || []).filter(s => s.type === 'viz').length,
+    ex: (c.exercises || []).length,
+  })));
+  return out;
+}
+"""
+
+JS_PHYS_FIRST_CHOICE = """
+() => {
+  for (const d of window.PHYSICS_DIVISIONS || []) for (const c of d.chapters)
+    for (const ex of (c.exercises || [])) if (ex.type === 'choice')
+      return { route: d.id + '/' + c.id, id: ex.id, answer: ex.answer };
+  return null;
+}
+"""
+
 JS_EX_TYPES = """
 () => {
   const out = { choice: null, numeric: null };
@@ -342,6 +364,7 @@ def t_home_desktop(h):
     h1 = page.locator(".hero h1").inner_text()
     assert "函数" in h1 and "分析" in h1, f"首页主标题异常: {h1!r}"
     assert page.locator(".hero-stats .stat").count() == 4, "首页统计卡数量异常"
+    assert page.locator(".path-tab").count() == 3, "三条 pathway 切换入口不完整"
     assert page.locator("#roadmap").count() == 1, "缺少学习路线锚点"
     metas = page.evaluate(JS_CHAPTERS)
     assert len(metas) >= 15, f"章节数量异常: {len(metas)}"
@@ -584,6 +607,101 @@ def t_lean_sweep_desktop(h):
         h.discard(page)
 
 
+# ---- 物理 pathway ----
+
+@test("desktop/physics-home", smoke=True)
+def t_physics_home_desktop(h):
+    page, _ = h.page("desktop")
+    page.goto(h.base + "/#/phy", wait_until="domcontentloaded")
+    page.wait_for_function(JS_HOME_READY)
+    h1 = page.locator(".hero h1").inner_text()
+    assert "运动" in h1 and "量子" in h1, f"物理首页主标题异常: {h1!r}"
+    assert page.locator(".path-tab").count() == 3, "三条 pathway 切换入口不完整"
+    assert "物理" in page.locator(".path-tab.active").inner_text(), "物理 pathway 未高亮"
+    assert page.locator(".hero-stats .stat").count() == 4, "物理首页统计卡数量异常"
+    assert page.locator(".stage-card").count() == 4, "物理路线图应为 4 部"
+    metas = page.evaluate(JS_PHYS_CHAPTERS)
+    assert len(metas) == 12, f"物理章节数量异常: {len(metas)}"
+    assert page.locator(".side-nav .ch-link").count() == len(metas), "物理侧栏章节数量不一致"
+    assert sum(m["ex"] for m in metas) == 48, "物理练习总数应为 48"
+    assert sum(m["viz"] for m in metas) == 13, "物理交互卡片总数应为 13"
+
+
+@test("desktop/physics-chapter", smoke=True)
+def t_physics_chapter_desktop(h):
+    page, _ = h.page("desktop")
+    page.goto(h.base + "/#/phy", wait_until="domcontentloaded")
+    metas = page.evaluate(JS_PHYS_CHAPTERS)
+    meta = metas[0]
+    h.open_path(page, "/phy/ch/" + meta["route"], meta["title"])
+    check_chapter_core(page, meta, mobile=False)
+
+    # 运动学实验室应挂载 Canvas 并带滑块/读数
+    card = page.locator('[data-viz="motionLab"]')
+    assert card.locator("canvas").count() >= 2, "运动学实验室缺少 x–t / v–t 画布"
+    assert card.locator(".viz-controls input[type=range]").count() >= 2, "运动学实验室缺少滑块"
+
+
+@test("desktop/physics-exercise-progress")
+def t_physics_exercise_progress(h):
+    page, _ = h.page("desktop")
+    page.goto(h.base + "/#/phy", wait_until="domcontentloaded")
+    info = page.evaluate(JS_PHYS_FIRST_CHOICE)
+    assert info, "物理课程缺少选择题"
+    h.open_path(page, "/phy/ch/" + info["route"])
+    card = page.locator(f'.ex-card[data-exid="{info["id"]}"]')
+    card.locator(f'.ex-opt[data-i="{info["answer"]}"]').click()
+    card.locator(".ex-btn-check").click()
+    assert "correct" in (card.get_attribute("class") or ""), "物理选择题答对后状态异常"
+    stored = page.evaluate("() => localStorage.getItem('mp-progress-phy-v1')")
+    assert stored and info["id"] in stored, "物理进度未写入独立键 mp-progress-phy-v1"
+    assert page.evaluate("() => localStorage.getItem('mp-progress-v1')") is None, "物理答题污染数学进度"
+    assert page.evaluate("() => localStorage.getItem('mp-progress-lean-v1')") is None, "物理答题污染 Lean 进度"
+
+
+@test("desktop/physics-wrongbook-isolation")
+def t_physics_wrongbook_isolation(h):
+    page, _ = h.page("desktop")
+    page.goto(h.base + "/#/phy", wait_until="domcontentloaded")
+    info = page.evaluate(JS_PHYS_FIRST_CHOICE)
+    assert info, "物理课程缺少选择题"
+    h.discard(page)
+
+    seed = (
+        "localStorage.setItem('mp-progress-phy-v1', "
+        "JSON.stringify({answers: {'" + info["id"] + "': {picked: 1, correct: false, wrongOnce: true}}, visited: {}}));"
+    )
+    page, _ = h.page("desktop", init_script=seed)
+    page.goto(h.base + "/#/phy/wrongbook", wait_until="domcontentloaded")
+    page.wait_for_function(JS_WB_READY)
+    assert page.locator("#wb-pending-n").inner_text().strip() == "1", "物理错题本待攻克计数异常"
+    assert page.locator(".wb-item").count() == 1, "物理错题本应显示 1 条错题"
+    assert "力学" in page.locator(".wb-group-head").first.inner_text(), "物理错题本学部分组异常"
+
+    page.goto(h.base + "/#/wrongbook", wait_until="domcontentloaded")
+    page.wait_for_function(JS_WB_READY)
+    assert page.locator("#wb-pending-n").inner_text().strip() == "0", "数学错题本被物理数据污染"
+    page.goto(h.base + "/#/lean/wrongbook", wait_until="domcontentloaded")
+    page.wait_for_function(JS_WB_READY)
+    assert page.locator("#wb-pending-n").inner_text().strip() == "0", "Lean 错题本被物理数据污染"
+
+
+@test("desktop/physics-sweep-all-chapters")
+def t_physics_sweep_desktop(h):
+    page, _ = h.page("desktop")
+    page.goto(h.base + "/#/phy", wait_until="domcontentloaded")
+    metas = page.evaluate(JS_PHYS_CHAPTERS)
+    h.discard(page)
+    for meta in metas:
+        page, _ = h.page("desktop")
+        try:
+            h.open_path(page, "/phy/ch/" + meta["route"], meta["title"])
+            check_chapter_core(page, meta, mobile=False)
+        except Exception as e:
+            raise AssertionError(f"[phy/{meta['route']}] {e}") from None
+        h.discard(page)
+
+
 # ---- 移动 ----
 
 @test("mobile/home", smoke=True)
@@ -715,6 +833,35 @@ def t_lean_sweep_mobile(h):
             check_chapter_core(page, meta, mobile=True)
         except Exception as e:
             raise AssertionError(f"[lean/{meta['route']}] {e}") from None
+        h.discard(page)
+
+
+@test("mobile/physics-chapter", smoke=True)
+def t_physics_chapter_mobile(h):
+    page, _ = h.page("mobile")
+    page.goto(h.base + "/#/phy", wait_until="domcontentloaded")
+    metas = page.evaluate(JS_PHYS_CHAPTERS)
+    meta = next(m for m in metas if m["route"] == "mechanics/newton")
+    h.open_path(page, "/phy/ch/" + meta["route"], meta["title"])
+    check_chapter_core(page, meta, mobile=True)
+    assert page.evaluate(JS_OVERFLOW) <= 1, "移动端物理章节存在横向溢出"
+    page.locator("#sidebar-toggle").click()
+    assert page.locator(".path-tab").count() == 3, "移动端抽屉缺少完整 pathway 切换"
+
+
+@test("mobile/physics-sweep-all-chapters")
+def t_physics_sweep_mobile(h):
+    page, _ = h.page("mobile")
+    page.goto(h.base + "/#/phy", wait_until="domcontentloaded")
+    metas = page.evaluate(JS_PHYS_CHAPTERS)
+    h.discard(page)
+    for meta in metas:
+        page, _ = h.page("mobile")
+        try:
+            h.open_path(page, "/phy/ch/" + meta["route"], meta["title"])
+            check_chapter_core(page, meta, mobile=True)
+        except Exception as e:
+            raise AssertionError(f"[phy/{meta['route']}] {e}") from None
         h.discard(page)
 
 
