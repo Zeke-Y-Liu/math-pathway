@@ -14,8 +14,9 @@
       for (const fn of this.cleanups) { try { fn(); } catch (e) {} }
       this.cleanups = [];
     },
-    mount(root, id) {
+    mount(root, id, props) {
       const def = this.registry[id];
+      const opt = props || {};
       if (!def) {
         root.innerHTML = '<div class="viz-card"><div class="viz-body">⚠ 可视化组件缺失: ' + id + '</div></div>';
         return;
@@ -24,15 +25,17 @@
       card.className = 'viz-card';
       const head = document.createElement('div');
       head.className = 'viz-head';
-      head.innerHTML = '<span class="viz-icon">ƒ</span><span class="viz-title"></span>' +
-        (def.tag ? '<span class="viz-tag">' + def.tag + '</span>' : '');
-      head.querySelector('.viz-title').textContent = def.title;
+      const tag = opt.tag || def.tag;
+      head.innerHTML = '<span class="viz-icon">' + (opt.icon || def.icon || 'ƒ') + '</span><span class="viz-title"></span>' +
+        (tag ? '<span class="viz-tag">' + tag + '</span>' : '');
+      head.querySelector('.viz-title').textContent = opt.title || def.title;
       const body = document.createElement('div');
       body.className = 'viz-body';
-      if (def.desc) {
+      const desc = opt.desc || def.desc;
+      if (desc) {
         const d = document.createElement('p');
         d.className = 'viz-desc';
-        d.textContent = def.desc;
+        d.textContent = desc;
         body.appendChild(d);
       }
       card.appendChild(head); card.appendChild(body);
@@ -40,7 +43,7 @@
 
       const divColor = getComputedStyle(document.documentElement).getPropertyValue('--div-c').trim() || '#E77500';
       const ctx = new Ctx(body, divColor);
-      try { def.render(ctx); } catch (e) {
+      try { def.render(ctx, opt); } catch (e) {
         body.innerHTML += '<div class="viz-readout">组件渲染出错: ' + e.message + '</div>';
         console.error(e);
       }

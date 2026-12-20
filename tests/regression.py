@@ -55,6 +55,19 @@ JS_CHAPTERS = """
 }
 """
 
+JS_LEAN_CHAPTERS = """
+() => {
+  const out = [];
+  (window.LEAN_DIVISIONS || []).forEach(d => d.chapters.forEach(c => out.push({
+    route: d.id + '/' + c.id,
+    title: c.title,
+    viz: (c.sections || []).filter(s => s.type === 'viz').length,
+    ex: (c.exercises || []).length,
+  })));
+  return out;
+}
+"""
+
 JS_EX_TYPES = """
 () => {
   const out = { choice: null, numeric: null };
@@ -214,6 +227,14 @@ class Harness:
         page.goto(self.base + "/#/wrongbook", wait_until="domcontentloaded")
         page.wait_for_function(JS_WB_READY)
 
+    def open_path(self, page, path, title=None):
+        """打开任意 hash 路径，例如 /lean 或 /lean/ch/lean-foundations/hello-lean。"""
+        page.goto(f"{self.base}/#{path}", wait_until="domcontentloaded")
+        if title:
+            page.wait_for_function(JS_H1_READY, arg=title)
+        else:
+            page.wait_for_selector(".chapter-hero h1")
+
 
 class Reporter:
     def __init__(self):
@@ -288,7 +309,10 @@ def check_chapter_core(page, meta, mobile=False):
     cards = page.locator(".viz-card").count()
     assert cards == meta["viz"], f"viz 卡片数 {cards} ≠ 预期 {meta['viz']}"
     if meta["viz"] > 0:
-        assert page.locator(".viz-card canvas").count() >= 1, "可视化卡片缺少画布"
+        # 数学组件与 Lean 的 Canvas 实验室；Lean 证明回放/柯里化实验室为原生 DOM
+        assert page.locator(
+            ".viz-card canvas, .viz-card .lean-proof, .viz-card .curry-board"
+        ).count() >= 1, "可视化卡片缺少画布或交互内容"
     body = page.locator("#main").inner_text()
     assert "组件缺失" not in body and "渲染出错" not in body, "存在组件加载/渲染错误"
     assert page.locator(".ch-nav a").count() >= 1, "缺少上一章/下一章导航"
@@ -438,6 +462,128 @@ def t_sweep_desktop(h):
         h.discard(page)
 
 
+# ---- Lean pathway ----
+
+@test("desktop/lean-home", smoke=True)
+def t_lean_home_desktop(h):
+    page, _ = h.page("desktop")
+    page.goto(h.base + "/#/lean", wait_until="domcontentloaded")
+    page.wait_for_function(JS_HOME_READY)
+    h1 = page.locator(".hero h1").inner_text()
+    assert "推理" in h1 and "证明" in h1, f"Lean 首页主标题异常: {h1!r}"
+    assert page.locator(".path-tab").count() >= 2, "缺少 pathway 切换入口"
+    assert "Lean" in page.locator(".path-tab.active").inner_text(), "Lean pathway 未高亮"
+    assert page.locator(".hero-stats .stat").count() == 4, "Lean 首页统计卡数量异常"
+    assert page.locator(".stage-card").count() == 4, "Lean 路线图应为 4 部"
+    metas = page.evaluate(JS_LEAN_CHAPTERS)
+    assert len(metas) == 12, f"Lean 章节数量异常: {len(metas)}"
+    assert page.locator(".side-nav .ch-link").count() == len(metas), "Lean 侧栏章节数量不一致"
+
+    # 首页内锚点不应把 Lean pathway 重置为数学
+    page.locator('a[href="#roadmap"]').click()
+    page.wait_for_timeout(500)
+    assert page.url.endswith("#/lean"), f"路线图锚点改变了 pathway: {page.url}"
+    assert page.evaluate("scrollY") > 0, "路线图锚点未滚动"
+
+
+@test("desktop/lean-chapter", smoke=True)
+def t_lean_chapter_desktop(h):
+    page, _ = h.page("desktop")
+    page.goto(h.base + "/#/lean/ch/lean-foundations/hello-lean", wait_until="domcontentloaded")
+    page.wait_for_selector(".lean-proof")
+    metas = page.evaluate(JS_LEAN_CHAPTERS)
+    meta = next(m for m in metas if m["route"] == "lean-foundations/hello-lean")
+    check_chapter_core(page, meta, mobile=False)
+
+    proof = page.locator(".lean-proof")
+    assert "非实时" in proof.locator(".lp-badge").inner_text(), "证明演示缺少离线声明"
+    before = proof.locator(".lp-note").inner_text()
+    proof.locator('[data-act="next"]').click()
+    after = proof.locator(".lp-note").inner_text()
+    assert before != after, "点击下一步后证明状态未变化"
+    assert proof.locator(".lp-success").count() == 1, "证明完成后未显示成功状态"
+    assert proof.locator(".lp-count").inner_text().strip() == "2 / 2", "证明步数计数异常"
+
+    # 切换预置脚本：合取引入应有 4 步，constructor 后出现两个目标
+    proof.locator(".lp-select").select_option("andIntro")
+    assert proof.locator(".lp-count").inner_text().strip() == "1 / 4", "切换脚本后步数异常"
+    proof.locator('[data-act="next"]').click()
+    assert proof.locator(".lp-goal").count() == 2, "constructor 后应有两个子目标"
+
+
+@test("desktop/lean-labs")
+def t_lean_labs_desktop(h):
+    page, _ = h.page("desktop")
+    page.goto(h.base + "/#/lean/ch/lean-foundations/hello-lean", wait_until="domcontentloaded")
+    page.wait_for_selector('[data-viz="typeUniverse"] .viz-readout')
+    readout = page.locator('[data-viz="typeUniverse"] .viz-readout')
+    before = readout.inner_text()
+    assert "u = 0" in before, f"类型宇宙初始层级异常: {before!r}"
+    page.locator('[data-viz="typeUniverse"] input[type=range]').evaluate(
+        "el => { el.value = '2'; el.dispatchEvent(new Event('input', { bubbles: true })); }"
+    )
+    page.wait_for_function(
+        "() => document.querySelector('[data-viz=\\\"typeUniverse\\\"] .viz-readout').textContent.includes('u = 2')"
+    )
+    h.discard(page)
+
+    page, _ = h.page("desktop")
+    page.goto(h.base + "/#/lean/ch/lean-foundations/types-terms", wait_until="domcontentloaded")
+    page.wait_for_selector(".curry-board")
+    selects = page.locator(".viz-controls select")
+    assert selects.count() == 3, "柯里化实验室应有三个参数选择器"
+    selects.nth(2).select_option("0")
+    assert page.locator(".curry-result b").inner_text().strip() == "5", "柯里化求值未随参数更新"
+
+
+@test("desktop/lean-progress-isolation")
+def t_lean_progress_isolation(h):
+    page, _ = h.page("desktop")
+    page.goto(h.base + "/#/lean/ch/lean-foundations/hello-lean", wait_until="domcontentloaded")
+    page.wait_for_selector('.ex-card[data-exid="ln1-ex1"]')
+    card = page.locator('.ex-card[data-exid="ln1-ex1"]')
+    card.locator(".ex-opt").nth(0).click()
+    card.locator(".ex-btn-check").click()
+    assert "correct" in (card.get_attribute("class") or ""), "Lean 练习答对后状态异常"
+    lean_raw = page.evaluate("localStorage.getItem('mp-progress-lean-v1')")
+    assert lean_raw and "ln1-ex1" in lean_raw, "Lean 进度未写入独立键"
+    assert page.evaluate("localStorage.getItem('mp-progress-v1')") is None, "Lean 答题污染了数学进度"
+    h.discard(page)
+
+    # 预埋 Lean 错题，验证 Lean 错题本与数学错题本相互隔离
+    seed = (
+        "localStorage.setItem('mp-progress-lean-v1', "
+        "JSON.stringify({answers: {'ln1-ex1': {picked: 1, correct: false, wrongOnce: true}}, visited: {}}));"
+    )
+    page, _ = h.page("desktop", init_script=seed)
+    page.goto(h.base + "/#/lean/wrongbook", wait_until="domcontentloaded")
+    page.wait_for_function(JS_WB_READY)
+    assert page.locator("#wb-pending-n").inner_text().strip() == "1", "Lean 错题本待攻克计数异常"
+    assert page.locator(".wb-item").count() == 1, "Lean 错题本应显示 1 条错题"
+    assert "起步" in page.locator(".wb-group-head").first.inner_text(), "Lean 错题本学部分组异常"
+
+    page.goto(h.base + "/#/wrongbook", wait_until="domcontentloaded")
+    page.wait_for_function(JS_WB_READY)
+    assert page.locator("#wb-pending-n").inner_text().strip() == "0", "数学错题本被 Lean 数据污染"
+    assert page.locator(".wb-item").count() == 0, "数学错题本不应出现 Lean 题目"
+
+
+@test("desktop/lean-sweep-all-chapters")
+def t_lean_sweep_desktop(h):
+    page, _ = h.page("desktop")
+    page.goto(h.base + "/#/lean", wait_until="domcontentloaded")
+    metas = page.evaluate(JS_LEAN_CHAPTERS)
+    h.discard(page)
+    for meta in metas:
+        page, _ = h.page("desktop")
+        try:
+            h.open_path(page, "/lean/ch/" + meta["route"], meta["title"])
+            check_chapter_core(page, meta, mobile=False)
+        except Exception as e:
+            raise AssertionError(f"[lean/{meta['route']}] {e}") from None
+        h.discard(page)
+
+
 # ---- 移动 ----
 
 @test("mobile/home", smoke=True)
@@ -538,6 +684,38 @@ def t_exercise_flow_mobile(h):
     cls = card.locator(".ex-feedback").get_attribute("class") or ""
     assert "show" in cls and "ok" in cls, f"移动端答题反馈异常: {cls!r}"
     check_mobile_layout(page, overflow=False)
+
+
+@test("mobile/lean-chapter")
+def t_lean_chapter_mobile(h):
+    page, _ = h.page("mobile")
+    page.goto(h.base + "/#/lean/ch/lean-foundations/hello-lean", wait_until="domcontentloaded")
+    page.wait_for_selector(".lean-proof")
+    metas = page.evaluate(JS_LEAN_CHAPTERS)
+    meta = next(m for m in metas if m["route"] == "lean-foundations/hello-lean")
+    check_chapter_core(page, meta, mobile=True)
+    cols = page.evaluate("getComputedStyle(document.querySelector('.lp-grid')).gridTemplateColumns")
+    assert len(cols.split()) == 1, f"移动端证明回放未单列堆叠: {cols!r}"
+    assert page.evaluate(JS_OVERFLOW) <= 1, "移动端 Lean 章节存在横向溢出"
+
+    page.locator("#sidebar-toggle").click()
+    assert page.locator(".path-tab").count() >= 2, "移动端抽屉缺少 pathway 切换"
+
+
+@test("mobile/lean-sweep-all-chapters")
+def t_lean_sweep_mobile(h):
+    page, _ = h.page("mobile")
+    page.goto(h.base + "/#/lean", wait_until="domcontentloaded")
+    metas = page.evaluate(JS_LEAN_CHAPTERS)
+    h.discard(page)
+    for meta in metas:
+        page, _ = h.page("mobile")
+        try:
+            h.open_path(page, "/lean/ch/" + meta["route"], meta["title"])
+            check_chapter_core(page, meta, mobile=True)
+        except Exception as e:
+            raise AssertionError(f"[lean/{meta['route']}] {e}") from None
+        h.discard(page)
 
 
 @test("mobile/sweep-all-chapters")
